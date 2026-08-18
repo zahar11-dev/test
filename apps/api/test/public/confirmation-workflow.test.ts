@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { appRouter } from "../../src/router.js";
-import { createTestContext, InMemoryLoanRepository, otherUnderwriter } from "../support/in-memory-repository.js";
+import {
+  createTestContext,
+  InMemoryLoanRepository,
+  otherUnderwriter,
+} from "../support/in-memory-repository.js";
 
 const HIGH_VALUE_APPLICATION_ID = "app-high-value";
 

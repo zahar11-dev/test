@@ -138,7 +138,9 @@ export class PrismaLoanRepository implements LoanRepository {
 
   async listPendingNotifications(): Promise<PendingNotification[]> {
     const notifications = await this.client.notificationOutbox.findMany({
-      where: { status: { in: [PrismaNotificationStatus.PENDING, PrismaNotificationStatus.FAILED] } },
+      where: {
+        status: { in: [PrismaNotificationStatus.PENDING, PrismaNotificationStatus.FAILED] },
+      },
       orderBy: { createdAt: "asc" },
     });
     return notifications.map(toPendingNotification);
@@ -147,7 +149,11 @@ export class PrismaLoanRepository implements LoanRepository {
   async markNotificationSent(id: string): Promise<void> {
     await this.client.notificationOutbox.update({
       where: { id },
-      data: { status: PrismaNotificationStatus.SENT, sentAt: new Date(), attempts: { increment: 1 } },
+      data: {
+        status: PrismaNotificationStatus.SENT,
+        sentAt: new Date(),
+        attempts: { increment: 1 },
+      },
     });
   }
 

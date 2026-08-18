@@ -2,10 +2,7 @@ import type { LoanNotificationType } from "./notifier.js";
 
 export type UserRole = "UNDERWRITER" | "SUPPORT";
 export type LoanApplicationStatus =
-  | "PENDING_REVIEW"
-  | "PENDING_CONFIRMATION"
-  | "APPROVED"
-  | "REJECTED";
+  "PENDING_REVIEW" | "PENDING_CONFIRMATION" | "APPROVED" | "REJECTED";
 
 export interface SessionUser {
   id: string;

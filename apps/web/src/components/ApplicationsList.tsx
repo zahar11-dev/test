@@ -11,13 +11,10 @@ import {
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { formatMoney } from "@/lib/money";
 import { trpc } from "@/lib/trpc";
 
 const columnHelper = createColumnHelper<LoanApplicationView>();
-
-function formatMoney(minor: number) {
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR" }).format(minor / 100);
-}
 
 const columns = [
   columnHelper.display({
@@ -59,7 +56,9 @@ const columns = [
   columnHelper.accessor("status", {
     header: "Status",
     cell: ({ getValue }) => (
-      <span className={`status status-${getValue().toLowerCase()}`}>{getValue()}</span>
+      <span className={`status status-${getValue().toLowerCase()}`}>
+        {getValue().replaceAll("_", " ")}
+      </span>
     ),
   }),
 ];

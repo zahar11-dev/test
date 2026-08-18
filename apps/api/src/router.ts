@@ -15,7 +15,10 @@ const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
 
 export const underwriterProcedure = protectedProcedure.use(async ({ ctx, next }) => {
   if (ctx.session.user.role !== "UNDERWRITER") {
-    throw new TRPCError({ code: "FORBIDDEN", message: "Only underwriters may record loan decisions" });
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Only underwriters may record loan decisions",
+    });
   }
   return next({ ctx });
 });
@@ -110,7 +113,11 @@ export const appRouter = t.router({
           }
 
           ctx.logger.info(
-            { applicationId: application.id, decision: input.decision, actorId: ctx.session.user.id },
+            {
+              applicationId: application.id,
+              decision: input.decision,
+              actorId: ctx.session.user.id,
+            },
             "Processing loan decision",
           );
 
@@ -118,11 +125,15 @@ export const appRouter = t.router({
             if (application.status !== "PENDING_REVIEW") {
               throw new TRPCError({
                 code: "CONFLICT",
-                message: "Only an application awaiting initial review may receive an initial approval",
+                message:
+                  "Only an application awaiting initial review may receive an initial approval",
               });
             }
             if (input.approvedAmountMinor === undefined) {
-              throw new TRPCError({ code: "BAD_REQUEST", message: "An approved amount is required" });
+              throw new TRPCError({
+                code: "BAD_REQUEST",
+                message: "An approved amount is required",
+              });
             }
             if (input.approvedAmountMinor > application.requestedAmountMinor) {
               throw new TRPCError({
@@ -157,7 +168,10 @@ export const appRouter = t.router({
               message: "Rejection cannot include an approved amount",
             });
           }
-          if (application.status !== "PENDING_REVIEW" && application.status !== "PENDING_CONFIRMATION") {
+          if (
+            application.status !== "PENDING_REVIEW" &&
+            application.status !== "PENDING_CONFIRMATION"
+          ) {
             throw new TRPCError({ code: "CONFLICT", message: "Application already decided" });
           }
 

@@ -46,7 +46,8 @@ export class NotificationService implements NotificationDeliveryService {
       });
       await this.repository.markNotificationSent(notification.id);
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Unknown notification delivery error";
+      const message =
+        error instanceof Error ? error.message : "Unknown notification delivery error";
       this.logger.error(
         {
           outboxId: notification.id,

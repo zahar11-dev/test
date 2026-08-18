@@ -89,9 +89,76 @@ h2 {
   color: #155d38;
 }
 
+.status-pending_confirmation {
+  background: #dbe9ff;
+  color: #1d4d9b;
+}
+
 .status-rejected,
 .error {
   color: #9b2c2c;
+}
+
+.status-rejected {
+  background: #fbe2e2;
+}
+
+.error {
+  font-weight: 650;
+}
+
+.field-error {
+  color: #9b2c2c;
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.confirmation-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.secondary-button {
+  background: white;
+  border: 1px solid #aab5ad;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 700;
+  padding: 12px 18px;
+}
+
+.secondary-button:hover {
+  background: var(--surface);
+}
+
+.secondary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.user-switcher {
+  display: flex;
+  justify-content: flex-end;
+  margin: 16px auto 0;
+  max-width: 1180px;
+  padding: 0 clamp(16px, 4vw, 32px);
+}
+
+.user-switcher label {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  font-size: 0.85rem;
+  font-weight: 650;
+  gap: 8px;
+}
+
+.user-switcher select {
+  border: 1px solid #aab5ad;
+  border-radius: 8px;
+  padding: 6px 10px;
 }
 
 .summary-card {

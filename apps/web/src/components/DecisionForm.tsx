@@ -1,10 +1,12 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
+
+import { formatMoney, parseAmountToMinorUnits } from "@/lib/money";
 
 export interface DecisionFormValue {
   decision: "APPROVED" | "REJECTED";
-  approvedAmountMinor?: number;
+  approvedAmountMinor?: number | undefined;
   reason: string;
 }
 
@@ -23,15 +25,54 @@ export function DecisionForm({
   const [approvedAmount, setApprovedAmount] = useState("");
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [amountError, setAmountError] = useState<string | null>(null);
+  const [reasonError, setReasonError] = useState<string | null>(null);
+  const amountErrorId = useId();
+  const reasonErrorId = useId();
+
+  function validateAmount(): number | null {
+    if (decision !== "APPROVED") {
+      return null;
+    }
+    const minor = parseAmountToMinorUnits(approvedAmount);
+    if (minor === null || minor <= 0) {
+      setAmountError("Enter a whole amount in euros and cents, greater than zero.");
+      return null;
+    }
+    if (minor > requestedAmountMinor) {
+      setAmountError(
+        `Approved amount cannot exceed the requested ${formatMoney(requestedAmountMinor)}.`,
+      );
+      return null;
+    }
+    setAmountError(null);
+    return minor;
+  }
+
+  function validateReason(): boolean {
+    if (!reason.trim()) {
+      setReasonError("A reason is required.");
+      return false;
+    }
+    setReasonError(null);
+    return true;
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
+    const reasonValid = validateReason();
+    const amountMinor = validateAmount();
+    if (!reasonValid || (decision === "APPROVED" && amountMinor === null)) {
+      return;
+    }
+
     setSubmitting(true);
     try {
       const value: DecisionFormValue =
         decision === "APPROVED"
-          ? { decision, approvedAmountMinor: Math.round(Number(approvedAmount) * 100), reason }
-          : { decision, reason };
+          ? { decision, approvedAmountMinor: amountMinor ?? undefined, reason: reason.trim() }
+          : { decision, reason: reason.trim() };
       await onSubmit(value);
     } finally {
       setSubmitting(false);
@@ -39,14 +80,17 @@ export function DecisionForm({
   }
 
   return (
-    <form className="decision-form" onSubmit={(event) => void handleSubmit(event)}>
+    <form className="decision-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
       <fieldset disabled={disabled || submitting}>
         <legend>Decision</legend>
         <label className="radio-row">
           <input
             checked={decision === "APPROVED"}
             name="decision"
-            onChange={() => setDecision("APPROVED")}
+            onChange={() => {
+              setDecision("APPROVED");
+              setAmountError(null);
+            }}
             type="radio"
             value="APPROVED"
           />
@@ -56,7 +100,10 @@ export function DecisionForm({
           <input
             checked={decision === "REJECTED"}
             name="decision"
-            onChange={() => setDecision("REJECTED")}
+            onChange={() => {
+              setDecision("REJECTED");
+              setAmountError(null);
+            }}
             type="radio"
             value="REJECTED"
           />
@@ -69,28 +116,40 @@ export function DecisionForm({
             <span className="input-affix">
               <span aria-hidden="true">€</span>
               <input
+                aria-describedby={amountError ? amountErrorId : undefined}
+                aria-invalid={amountError ? true : undefined}
                 inputMode="decimal"
-                max={(requestedAmountMinor / 100).toFixed(2)}
-                min="0.01"
+                onBlur={validateAmount}
                 onChange={(event) => setApprovedAmount(event.target.value)}
+                placeholder="0.00"
                 required
-                step="0.01"
-                type="number"
                 value={approvedAmount}
               />
             </span>
+            {amountError ? (
+              <p className="field-error" id={amountErrorId} role="alert">
+                {amountError}
+              </p>
+            ) : null}
           </label>
         ) : null}
 
         <label>
           Reason
           <textarea
-            minLength={1}
+            aria-describedby={reasonError ? reasonErrorId : undefined}
+            aria-invalid={reasonError ? true : undefined}
+            onBlur={validateReason}
             onChange={(event) => setReason(event.target.value)}
             required
             rows={4}
             value={reason}
           />
+          {reasonError ? (
+            <p className="field-error" id={reasonErrorId} role="alert">
+              {reasonError}
+            </p>
+          ) : null}
         </label>
 
         <button className="primary-button" type="submit">
