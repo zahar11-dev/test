@@ -14,16 +14,30 @@ enum UserRole {
 
 enum LoanApplicationStatus {
   PENDING_REVIEW
+  PENDING_CONFIRMATION
   APPROVED
   REJECTED
 }
 
+enum NotificationType {
+  APPROVAL_PROPOSED
+  APPROVED
+  REJECTED
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
 model User {
-  id        String              @id
-  name      String
-  role      UserRole
-  decisions LoanDecisionAudit[]
-  createdAt DateTime            @default(now())
+  id                String              @id
+  name              String
+  role              UserRole
+  decisions         LoanDecisionAudit[]
+  proposedApprovals LoanApplication[]   @relation("ProposedApprovals")
+  createdAt         DateTime            @default(now())
 }
 
 model LoanApplication {
@@ -31,6 +45,8 @@ model LoanApplication {
   status               LoanApplicationStatus @default(PENDING_REVIEW)
   requestedAmountMinor Int
   approvedAmountMinor  Int?
+  proposedByUserId     String?
+  proposedBy           User?                 @relation("ProposedApprovals", fields: [proposedByUserId], references: [id])
   customerFullName     String
   customerLastName     String
   customerGender       String
@@ -42,6 +58,9 @@ model LoanApplication {
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
   decisions            LoanDecisionAudit[]
+  notifications        NotificationOutbox[]
+
+  @@index([proposedByUserId])
 }
 
 model LoanDecisionAudit {
@@ -57,4 +76,19 @@ model LoanDecisionAudit {
   actor               User                  @relation(fields: [actorId], references: [id])
 
   @@index([applicationId])
+}
+
+model NotificationOutbox {
+  id            String             @id @default(cuid())
+  applicationId String
+  type          NotificationType
+  status        NotificationStatus @default(PENDING)
+  attempts      Int                @default(0)
+  lastError     String?
+  createdAt     DateTime           @default(now())
+  sentAt        DateTime?
+  application   LoanApplication    @relation(fields: [applicationId], references: [id])
+
+  @@index([applicationId])
+  @@index([status])
 }
