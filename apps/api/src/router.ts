@@ -2,12 +2,7 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { z } from "zod";
 
-import type {
-  DecideLoanApplicationInput,
-  LoanApplicationRecord,
-  LoanApplicationView,
-  RequestContext,
-} from "./domain.js";
+import type { LoanApplicationRecord, LoanApplicationView, RequestContext } from "./domain.js";
 
 const t = initTRPC.context<RequestContext>().create({ transformer: superjson });
 
@@ -19,17 +14,27 @@ const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
 });
 
 export const underwriterProcedure = protectedProcedure.use(async ({ ctx, next }) => {
-  if (!ctx.session.user.role) {
-    throw new TRPCError({ code: "FORBIDDEN" });
+  if (ctx.session.user.role !== "UNDERWRITER") {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Only underwriters may record loan decisions" });
   }
   return next({ ctx });
 });
 
+/** An approval proposed above this threshold requires independent confirmation. */
+export const HIGH_VALUE_THRESHOLD_MINOR = 1_000_000;
+
+const reasonSchema = z.string().trim().min(1, "A reason is required");
+
 export const decideLoanApplicationSchema = z.object({
   applicationId: z.string().min(1),
   decision: z.enum(["APPROVED", "REJECTED"]),
-  approvedAmountMinor: z.number().optional(),
-  reason: z.string().min(1),
+  approvedAmountMinor: z.number().int().positive().optional(),
+  reason: reasonSchema,
+});
+
+export const confirmLoanApplicationSchema = z.object({
+  applicationId: z.string().min(1),
+  reason: reasonSchema,
 });
 
 function toView(application: LoanApplicationRecord): LoanApplicationView {
@@ -38,6 +43,7 @@ function toView(application: LoanApplicationRecord): LoanApplicationView {
     status: application.status,
     requestedAmountMinor: application.requestedAmountMinor,
     approvedAmountMinor: application.approvedAmountMinor,
+    proposedByUserId: application.proposedByUserId,
     customer: {
       fullName: application.customer.fullName,
       lastName: application.customer.lastName,
@@ -48,19 +54,41 @@ function toView(application: LoanApplicationRecord): LoanApplicationView {
   };
 }
 
+function toDecisionResponse(application: LoanApplicationRecord) {
+  return {
+    applicationId: application.id,
+    status: application.status,
+    approvedAmountMinor: application.approvedAmountMinor,
+  };
+}
+
+/** Runs the mutation body, letting deliberate TRPCErrors through unchanged and
+ *  mapping anything else to a generic 500 so internals never leak to clients. */
+async function runMutation<T>(
+  ctx: RequestContext,
+  errorMessage: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof TRPCError) {
+      throw error;
+    }
+    ctx.logger.error(
+      { error: error instanceof Error ? error.message : String(error) },
+      "Unexpected error while processing a loan decision",
+    );
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: errorMessage });
+  }
+}
+
 export const appRouter = t.router({
   loanApplications: t.router({
     list: protectedProcedure.query(async ({ ctx }) => {
       const applications = await ctx.repository.listApplications();
       return applications.map(toView);
     }),
-
-    delete: t.procedure
-      .input(z.object({ applicationId: z.string().min(1) }))
-      .mutation(async ({ ctx, input }) => {
-        const application = await ctx.repository.deleteApplication(input.applicationId);
-        return toView(application);
-      }),
 
     getForReview: protectedProcedure
       .input(z.object({ applicationId: z.string().min(1) }))
@@ -74,75 +102,133 @@ export const appRouter = t.router({
 
     decide: underwriterProcedure
       .input(decideLoanApplicationSchema)
-      .mutation(async ({ ctx, input }) => {
-        try {
+      .mutation(async ({ ctx, input }) =>
+        runMutation(ctx, "Unable to process the decision", async () => {
           const application = await ctx.repository.findApplication(input.applicationId);
           if (!application) {
             throw new TRPCError({ code: "NOT_FOUND", message: "Application not found" });
           }
 
           ctx.logger.info(
-            { input, application, user: ctx.session.user },
+            { applicationId: application.id, decision: input.decision, actorId: ctx.session.user.id },
             "Processing loan decision",
           );
 
-          if (application.status !== "PENDING_REVIEW") {
+          if (input.decision === "APPROVED") {
+            if (application.status !== "PENDING_REVIEW") {
+              throw new TRPCError({
+                code: "CONFLICT",
+                message: "Only an application awaiting initial review may receive an initial approval",
+              });
+            }
+            if (input.approvedAmountMinor === undefined) {
+              throw new TRPCError({ code: "BAD_REQUEST", message: "An approved amount is required" });
+            }
+            if (input.approvedAmountMinor > application.requestedAmountMinor) {
+              throw new TRPCError({
+                code: "BAD_REQUEST",
+                message: "Approved amount cannot exceed the requested amount",
+              });
+            }
+
+            const isHighValue = input.approvedAmountMinor > HIGH_VALUE_THRESHOLD_MINOR;
+            const result = await ctx.repository.applyDecision({
+              applicationId: application.id,
+              actorId: ctx.session.user.id,
+              expectedStatus: "PENDING_REVIEW",
+              newStatus: isHighValue ? "PENDING_CONFIRMATION" : "APPROVED",
+              approvedAmountMinor: input.approvedAmountMinor,
+              proposedByUserId: isHighValue ? ctx.session.user.id : null,
+              reason: input.reason,
+              notification: isHighValue ? "APPROVAL_PROPOSED" : "APPROVED",
+            });
+
+            if (!result.applied || !result.application) {
+              throw new TRPCError({ code: "CONFLICT", message: "Application already decided" });
+            }
+
+            await ctx.notificationService.deliver(result.notificationOutboxId);
+            return toDecisionResponse(result.application);
+          }
+
+          if (input.approvedAmountMinor !== undefined) {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "Rejection cannot include an approved amount",
+            });
+          }
+          if (application.status !== "PENDING_REVIEW" && application.status !== "PENDING_CONFIRMATION") {
             throw new TRPCError({ code: "CONFLICT", message: "Application already decided" });
           }
 
-          validateBusinessRules(application, input);
-
-          const updated = await ctx.repository.updateApplication(
-            application.id,
-            input.decision,
-            input.approvedAmountMinor ?? null,
-          );
-
-          await ctx.repository.createAudit({
+          const result = await ctx.repository.applyDecision({
             applicationId: application.id,
             actorId: ctx.session.user.id,
-            previousStatus: application.status,
-            newStatus: input.decision,
-            approvedAmountMinor: input.approvedAmountMinor ?? null,
+            expectedStatus: application.status,
+            newStatus: "REJECTED",
+            approvedAmountMinor: null,
+            proposedByUserId: null,
             reason: input.reason,
+            notification: "REJECTED",
           });
 
-          const response = {
-            applicationId: updated.id,
-            status: input.decision,
-            approvedAmountMinor: updated.approvedAmountMinor,
-          };
+          if (!result.applied || !result.application) {
+            throw new TRPCError({ code: "CONFLICT", message: "Application already decided" });
+          }
 
-          return response;
-        } catch {
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "Decision failed",
+          await ctx.notificationService.deliver(result.notificationOutboxId);
+          return toDecisionResponse(result.application);
+        }),
+      ),
+
+    confirm: underwriterProcedure
+      .input(confirmLoanApplicationSchema)
+      .mutation(async ({ ctx, input }) =>
+        runMutation(ctx, "Unable to confirm the application", async () => {
+          const application = await ctx.repository.findApplication(input.applicationId);
+          if (!application) {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Application not found" });
+          }
+
+          ctx.logger.info(
+            { applicationId: application.id, actorId: ctx.session.user.id },
+            "Processing loan confirmation",
+          );
+
+          if (application.status !== "PENDING_CONFIRMATION") {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "Only an application awaiting confirmation may be confirmed",
+            });
+          }
+
+          if (application.proposedByUserId === ctx.session.user.id) {
+            throw new TRPCError({
+              code: "FORBIDDEN",
+              message: "The underwriter who proposed this approval cannot confirm it",
+            });
+          }
+
+          const result = await ctx.repository.applyDecision({
+            applicationId: application.id,
+            actorId: ctx.session.user.id,
+            expectedStatus: "PENDING_CONFIRMATION",
+            newStatus: "APPROVED",
+            approvedAmountMinor: application.approvedAmountMinor,
+            proposedByUserId: null,
+            reason: input.reason,
+            notification: "APPROVED",
           });
-        }
-      }),
+
+          if (!result.applied || !result.application) {
+            throw new TRPCError({ code: "CONFLICT", message: "Application already decided" });
+          }
+
+          await ctx.notificationService.deliver(result.notificationOutboxId);
+          return toDecisionResponse(result.application);
+        }),
+      ),
   }),
 });
-
-function validateBusinessRules(
-  application: LoanApplicationRecord,
-  input: DecideLoanApplicationInput,
-): void {
-  if (!input.reason.trim()) {
-    throw new TRPCError({ code: "BAD_REQUEST", message: "A reason is required" });
-  }
-
-  if (input.decision === "APPROVED") {
-    if (
-      input.approvedAmountMinor === undefined ||
-      !Number.isInteger(input.approvedAmountMinor) ||
-      input.approvedAmountMinor > application.requestedAmountMinor
-    ) {
-      throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid approved amount" });
-    }
-  } else if (input.approvedAmountMinor !== undefined) {
-    throw new TRPCError({ code: "BAD_REQUEST", message: "Rejection cannot have an amount" });
-  }
-}
 
 export type AppRouter = typeof appRouter;

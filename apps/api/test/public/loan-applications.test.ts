@@ -5,6 +5,7 @@ import {
   approvalInput,
   createTestContext,
   InMemoryLoanRepository,
+  supportAgent,
 } from "../support/in-memory-repository.js";
 
 describe("loan application public examples", () => {
@@ -56,5 +57,87 @@ describe("loan application public examples", () => {
     await expect(
       caller.loanApplications.decide(approvalInput({ reason: "" })),
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("rejects a whitespace-only reason", async () => {
+    const caller = appRouter.createCaller(createTestContext());
+
+    await expect(
+      caller.loanApplications.decide(approvalInput({ reason: "   " })),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("requires authentication to record a decision", async () => {
+    const caller = appRouter.createCaller(createTestContext(new InMemoryLoanRepository(), null));
+
+    await expect(caller.loanApplications.decide(approvalInput())).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+  });
+
+  it("forbids a SUPPORT session from recording a decision", async () => {
+    const caller = appRouter.createCaller(
+      createTestContext(new InMemoryLoanRepository(), supportAgent),
+    );
+
+    await expect(caller.loanApplications.decide(approvalInput())).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+
+  it("rejects an approved amount greater than the requested amount", async () => {
+    const caller = appRouter.createCaller(createTestContext());
+
+    await expect(
+      caller.loanApplications.decide(approvalInput({ approvedAmountMinor: 999_999_999 })),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("rejects a non-integer or non-positive approved amount at the input boundary", async () => {
+    const caller = appRouter.createCaller(createTestContext());
+
+    await expect(
+      caller.loanApplications.decide(approvalInput({ approvedAmountMinor: 100.5 })),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    await expect(
+      caller.loanApplications.decide(approvalInput({ approvedAmountMinor: -100 })),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    await expect(
+      caller.loanApplications.decide(approvalInput({ approvedAmountMinor: 0 })),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("rejects a rejection that carries an approved amount", async () => {
+    const caller = appRouter.createCaller(createTestContext());
+
+    await expect(
+      caller.loanApplications.decide({
+        applicationId: "app-pending",
+        decision: "REJECTED",
+        approvedAmountMinor: 100,
+        reason: "Should not be allowed",
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("refuses to decide an application that is already terminal", async () => {
+    const repository = new InMemoryLoanRepository();
+    const caller = appRouter.createCaller(createTestContext(repository));
+
+    await caller.loanApplications.decide(approvalInput());
+
+    await expect(caller.loanApplications.decide(approvalInput())).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+  });
+
+  it("returns NOT_FOUND for an unknown application", async () => {
+    const caller = appRouter.createCaller(createTestContext());
+
+    await expect(
+      caller.loanApplications.decide(approvalInput({ applicationId: "does-not-exist" })),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });

@@ -1,18 +1,21 @@
 import type {
   AppLogger,
-  AuditRecordInput,
+  DecisionTransition,
+  DecisionTransitionResult,
   LoanApplicationRecord,
-  LoanDecision,
   LoanRepository,
+  PendingNotification,
   RequestContext,
   SessionUser,
 } from "../../src/domain.js";
+import { NotificationService } from "../../src/notification-service.js";
 
 const seededApplication: LoanApplicationRecord = {
   id: "app-pending",
   status: "PENDING_REVIEW",
   requestedAmountMinor: 500_000,
   approvedAmountMinor: null,
+  proposedByUserId: null,
   customer: {
     fullName: "Olena Kovalenko",
     lastName: "Kovalenko",
@@ -25,63 +28,174 @@ const seededApplication: LoanApplicationRecord = {
   },
 };
 
+const seededHighValueApplication: LoanApplicationRecord = {
+  id: "app-high-value",
+  status: "PENDING_REVIEW",
+  requestedAmountMinor: 2_000_000,
+  approvedAmountMinor: null,
+  proposedByUserId: null,
+  customer: {
+    fullName: "High Value Fixture",
+    lastName: "Fixture",
+    gender: "MALE",
+    taxId: "TAX-HIGH-VALUE",
+    email: "high-value@example.test",
+    phone: "+380500000003",
+    nationalId: "ID-HIGH-VALUE",
+    monthlyIncomeMinor: 600_000,
+  },
+};
+
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+interface StoredNotification extends PendingNotification {
+  status: "PENDING" | "SENT" | "FAILED";
+  lastError: string | null;
+}
+
+export interface AuditEntry {
+  applicationId: string;
+  actorId: string;
+  previousStatus: string;
+  newStatus: string;
+  approvedAmountMinor: number | null;
+  reason: string;
+}
+
 export class InMemoryLoanRepository implements LoanRepository {
-  application = clone(seededApplication);
-  audits: AuditRecordInput[] = [];
-  failNextAudit = false;
+  applications = new Map<string, LoanApplicationRecord>([
+    [seededApplication.id, clone(seededApplication)],
+    [seededHighValueApplication.id, clone(seededHighValueApplication)],
+  ]);
+  audits: AuditEntry[] = [];
+  notifications = new Map<string, StoredNotification>();
+  private notificationSequence = 0;
 
   async findApplication(id: string): Promise<LoanApplicationRecord | null> {
-    return id === this.application.id ? clone(this.application) : null;
+    const application = this.applications.get(id);
+    return application ? clone(application) : null;
   }
 
   async listApplications(): Promise<LoanApplicationRecord[]> {
-    return [clone(this.application)];
+    return [...this.applications.values()].map(clone);
   }
 
-  async deleteApplication(id: string): Promise<LoanApplicationRecord> {
-    if (id !== this.application.id) {
-      throw new Error("Application not found");
+  async applyDecision(input: DecisionTransition): Promise<DecisionTransitionResult> {
+    const application = this.applications.get(input.applicationId);
+    if (!application || application.status !== input.expectedStatus) {
+      return {
+        applied: false,
+        application: application ? clone(application) : null,
+        notificationOutboxId: null,
+      };
     }
-    return clone(this.application);
+
+    application.status = input.newStatus;
+    application.approvedAmountMinor = input.approvedAmountMinor;
+    application.proposedByUserId = input.proposedByUserId;
+
+    this.audits.push({
+      applicationId: input.applicationId,
+      actorId: input.actorId,
+      previousStatus: input.expectedStatus,
+      newStatus: input.newStatus,
+      approvedAmountMinor: input.approvedAmountMinor,
+      reason: input.reason,
+    });
+
+    let notificationOutboxId: string | null = null;
+    if (input.notification) {
+      notificationOutboxId = `notification-${String((this.notificationSequence += 1))}`;
+      this.notifications.set(notificationOutboxId, {
+        id: notificationOutboxId,
+        applicationId: input.applicationId,
+        type: input.notification,
+        attempts: 0,
+        status: "PENDING",
+        lastError: null,
+      });
+    }
+
+    return { applied: true, application: clone(application), notificationOutboxId };
   }
 
-  async updateApplication(
-    id: string,
-    decision: LoanDecision,
-    approvedAmountMinor: number | null,
-  ): Promise<LoanApplicationRecord> {
-    if (id !== this.application.id) {
-      throw new Error("Application not found");
+  async getPendingNotification(id: string): Promise<PendingNotification | null> {
+    const notification = this.notifications.get(id);
+    if (!notification || notification.status === "SENT") {
+      return null;
     }
-    this.application.status = decision;
-    this.application.approvedAmountMinor = approvedAmountMinor;
-    return clone(this.application);
+    return clone({
+      id: notification.id,
+      applicationId: notification.applicationId,
+      type: notification.type,
+      attempts: notification.attempts,
+    });
   }
 
-  async createAudit(input: AuditRecordInput): Promise<void> {
-    if (this.failNextAudit) {
-      this.failNextAudit = false;
-      throw new Error("Injected audit failure");
-    }
-    this.audits.push(clone(input));
+  async listPendingNotifications(): Promise<PendingNotification[]> {
+    return [...this.notifications.values()]
+      .filter((notification) => notification.status !== "SENT")
+      .map((notification) =>
+        clone({
+          id: notification.id,
+          applicationId: notification.applicationId,
+          type: notification.type,
+          attempts: notification.attempts,
+        }),
+      );
+  }
+
+  async markNotificationSent(id: string): Promise<void> {
+    const notification = this.notifications.get(id);
+    if (!notification) return;
+    notification.status = "SENT";
+    notification.attempts += 1;
+  }
+
+  async markNotificationFailed(id: string, error: string): Promise<void> {
+    const notification = this.notifications.get(id);
+    if (!notification) return;
+    notification.status = "FAILED";
+    notification.lastError = error;
+    notification.attempts += 1;
   }
 }
 
 export class CapturingLogger implements AppLogger {
-  events: Array<{ context: Record<string, unknown>; message: string }> = [];
+  events: Array<{ level: "info" | "error"; context: Record<string, unknown>; message: string }> = [];
 
   info(context: Record<string, unknown>, message: string): void {
-    this.events.push({ context: clone(context), message });
+    this.events.push({ level: "info", context: clone(context), message });
+  }
+
+  error(context: Record<string, unknown>, message: string): void {
+    this.events.push({ level: "error", context: clone(context), message });
+  }
+}
+
+export class RecordingNotifier {
+  sent: Array<{ applicationId: string; type: string }> = [];
+  shouldFail = false;
+
+  async send(notification: { applicationId: string; type: string }): Promise<void> {
+    if (this.shouldFail) {
+      throw new Error("Injected notifier failure");
+    }
+    this.sent.push(notification);
   }
 }
 
 export const underwriter: SessionUser = {
   id: "user-underwriter-1",
   name: "Ada Underwriter",
+  role: "UNDERWRITER",
+};
+
+export const otherUnderwriter: SessionUser = {
+  id: "user-underwriter-2",
+  name: "Grace Underwriter",
   role: "UNDERWRITER",
 };
 
@@ -93,10 +207,17 @@ export const supportAgent: SessionUser = {
 
 export function createTestContext(
   repository = new InMemoryLoanRepository(),
-  user: SessionUser = underwriter,
+  user: SessionUser | null = underwriter,
   logger = new CapturingLogger(),
-): RequestContext {
-  return { repository, session: { user }, logger };
+  notifier = new RecordingNotifier(),
+): RequestContext & { notifier: RecordingNotifier; repository: InMemoryLoanRepository } {
+  return {
+    repository,
+    notificationService: new NotificationService(repository, notifier, logger),
+    session: user ? { user } : null,
+    logger,
+    notifier,
+  };
 }
 
 export function approvalInput(overrides: Record<string, unknown> = {}) {
